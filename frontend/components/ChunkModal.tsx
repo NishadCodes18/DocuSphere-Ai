@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Modal from "./Modal";
+import { IconSearch } from "./Icons";
+import { API } from "../lib/api";
 
 interface ChunkItem {
   id: string;
@@ -11,117 +14,79 @@ interface ChunkItem {
 }
 
 interface ChunkModalProps {
-  documentId: number | null;
+  documentId: number;
   filename: string;
   onClose: () => void;
 }
 
-import { API } from "../lib/api";
-
 export default function ChunkModal({ documentId, filename, onClose }: ChunkModalProps) {
   const [chunks, setChunks] = useState<ChunkItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [searchFilter, setSearchFilter] = useState("");
-  const [copiedChunkId, setCopiedChunkId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!documentId) return;
     setLoading(true);
+    setError("");
     fetch(`${API}/documents/${documentId}/chunks`)
-      .then((res) => res.json())
-      .then((data) => {
-        setChunks(data.chunks || []);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error("Failed to load chunks:", err);
-        setLoading(false);
-      });
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`Status ${res.status}`))))
+      .then((data) => setChunks(data.chunks || []))
+      .catch(() => setError("Couldn't load passages for this file."))
+      .finally(() => setLoading(false));
   }, [documentId]);
 
-  if (!documentId) return null;
+  const q = query.trim().toLowerCase();
+  const shown = q ? chunks.filter((c) => c.content.toLowerCase().includes(q)) : chunks;
 
-  const filteredChunks = chunks.filter((c) =>
-    c.content.toLowerCase().includes(searchFilter.toLowerCase())
-  );
-
-  const handleCopy = (id: string, text: string) => {
+  const copy = (id: string, text: string) => {
     navigator.clipboard.writeText(text);
-    setCopiedChunkId(id);
-    setTimeout(() => setCopiedChunkId(null), 2000);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1500);
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-container" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div className="modal-title-group">
-            <span className="modal-icon">📦</span>
-            <div>
-              <h3 className="modal-title">HNSW Vector Chunk Inspector</h3>
-              <p className="modal-subtitle">{filename} · {chunks.length} Total Vector Chunks</p>
-            </div>
-          </div>
-          <button className="modal-close-btn" onClick={onClose} title="Close Inspector">
-            ✕
-          </button>
-        </div>
-
-        <div className="modal-search-bar">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="11" cy="11" r="8" />
-            <line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <input
-            type="text"
-            className="modal-search-input"
-            placeholder="Search within indexed chunks..."
-            value={searchFilter}
-            onChange={(e) => setSearchFilter(e.target.value)}
-          />
-          {searchFilter && (
-            <button className="modal-clear-search" onClick={() => setSearchFilter("")}>
-              Clear
-            </button>
-          )}
-        </div>
-
-        <div className="modal-chunks-list">
-          {loading ? (
-            <div className="modal-loading-state">
-              <div className="modal-spinner" />
-              <span>Querying PostgreSQL pgvector chunks...</span>
-            </div>
-          ) : filteredChunks.length === 0 ? (
-            <div className="modal-empty-state">
-              <p>No chunks match your search query.</p>
-            </div>
-          ) : (
-            filteredChunks.map((chunk) => (
-              <div key={chunk.id} className="modal-chunk-card">
-                <div className="modal-chunk-header">
-                  <div className="chunk-meta-tags">
-                    <span className="chunk-index-tag">Chunk #{chunk.chunk_index + 1}</span>
-                    <span className="chunk-location-tag">
-                      {chunk.page_number ? `Page ${chunk.page_number}` : chunk.slide_number ? `Slide ${chunk.slide_number}` : "Section"}
-                    </span>
-                    <span className="chunk-char-tag">{chunk.content.length} chars</span>
-                  </div>
-                  <button
-                    className="chunk-copy-btn"
-                    onClick={() => handleCopy(chunk.id, chunk.content)}
-                  >
-                    {copiedChunkId === chunk.id ? "✓ Copied" : "Copy Chunk"}
+    <Modal
+      title={filename}
+      subtitle={loading ? "Loading passages…" : `${chunks.length} indexed passage${chunks.length === 1 ? "" : "s"}`}
+      onClose={onClose}
+      size="lg"
+    >
+      <div className="search-field">
+        <IconSearch size={15} />
+        <input
+          type="search"
+          placeholder="Find text in this file"
+          aria-label="Find text in this file"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {q && <span className="search-count">{shown.length}</span>}
+      </div>
+      <div className="modal-scroll">
+        {loading ? (
+          <div className="skeleton-list tall" aria-hidden="true"><span /><span /><span /></div>
+        ) : error ? (
+          <p className="form-error">{error}</p>
+        ) : shown.length === 0 ? (
+          <p className="muted center">{q ? "No passages match." : "This file has no indexed passages."}</p>
+        ) : (
+          <ol className="passages">
+            {shown.map((c) => (
+              <li key={c.id}>
+                <div className="passage-meta">
+                  <span>#{c.chunk_index + 1}</span>
+                  {c.page_number ? <span>Page {c.page_number}</span> : c.slide_number ? <span>Slide {c.slide_number}</span> : null}
+                  <button className="link-btn" onClick={() => copy(c.id, c.content)}>
+                    {copiedId === c.id ? "Copied" : "Copy"}
                   </button>
                 </div>
-                <div className="modal-chunk-content">
-                  {chunk.content}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+                <p>{c.content}</p>
+              </li>
+            ))}
+          </ol>
+        )}
       </div>
-    </div>
+    </Modal>
   );
 }

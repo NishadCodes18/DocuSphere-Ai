@@ -39,7 +39,7 @@ export default function MarkdownRenderer({
                 target="_blank"
                 rel="noopener noreferrer"
                 className="citation-pill web-citation-pill"
-                title={source ? `🌐 Live Web: ${source.filename}` : `Web Citation [${idStr}]`}
+                title={source ? `Web: ${source.filename}` : `Web source ${idStr}`}
                 onClick={(e) => {
                   if (!source?.url && onSelectCitation && source) {
                     e.preventDefault();
@@ -47,7 +47,7 @@ export default function MarkdownRenderer({
                   }
                 }}
               >
-                🌐 [{idStr}]
+                {idStr.toUpperCase()}
               </a>
             );
           }
@@ -58,8 +58,8 @@ export default function MarkdownRenderer({
               className="citation-pill"
               title={
                 source
-                  ? `${source.filename} (${source.location}) · ${source.score}% Match`
-                  : `Citation [${idStr}]`
+                  ? `${source.filename}, ${source.location}`
+                  : `Source ${idStr}`
               }
               onClick={(e) => {
                 e.stopPropagation();
@@ -68,7 +68,7 @@ export default function MarkdownRenderer({
                 }
               }}
             >
-              [{idStr}]
+              {idStr}
             </button>
           );
         })}
@@ -149,7 +149,7 @@ export default function MarkdownRenderer({
             {renderInline(inner, `${keyPrefix}-em-${counter}`)}
           </em>
         );
-      } else if (/^\[\d+(?:\s*,\s*\d+)*\]$/.test(token)) {
+      } else if (/^\[(?:W\d+|\d+)(?:\s*,\s*(?:W\d+|\d+))*\]$/.test(token)) {
         // Citation pill [1] or [1, 2]
         const citeContent = token.slice(1, -1);
         parts.push(renderCitations(citeContent, `${keyPrefix}-cite-${counter++}`));
@@ -210,6 +210,11 @@ export default function MarkdownRenderer({
       (trimmed.startsWith(">") && trimmed.includes("Notice:"))
     ) {
       const calloutLines: string[] = [];
+      if (!trimmed.startsWith(">")) {
+        // bare "⚠️ ..." line: consume it, otherwise the loop below never advances
+        calloutLines.push(trimmed);
+        lineIdx++;
+      }
       while (
         lineIdx < rawLines.length &&
         rawLines[lineIdx].trim().startsWith(">")
@@ -217,13 +222,12 @@ export default function MarkdownRenderer({
         calloutLines.push(rawLines[lineIdx].trim().replace(/^>\s*/, ""));
         lineIdx++;
       }
-      const calloutText = calloutLines.join(" ");
+      const calloutText = calloutLines.join(" ").replace(/^(⚠️\s*|\[!(WARNING|NOTE|CAUTION)\]\s*)/, "");
 
       nodes.push(
         <div key={`callout-${lineIdx}`} className="md-callout md-callout-notice">
           <div className="md-callout-header">
-            <span className="md-callout-icon">⚠️</span>
-            <span className="md-callout-title">System Advisory</span>
+            <span className="md-callout-title">Note</span>
           </div>
           <div className="md-callout-content">
             {renderInline(calloutText, `callout-${lineIdx}`)}
@@ -387,7 +391,7 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
       <div className="md-code-block-header">
         <span className="md-code-lang">{language}</span>
         <button className="md-code-copy-btn" onClick={handleCopy}>
-          {copied ? "Copied" : "Copy Code"}
+          {copied ? "Copied" : "Copy"}
         </button>
       </div>
       <pre className="md-code-pre">

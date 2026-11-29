@@ -1,9 +1,13 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
-import { CitationItem } from "./CitationDrawer";
+import React, { useEffect, useRef, useState } from "react";
+import type { CitationItem } from "./CitationDrawer";
 import MarkdownRenderer from "./MarkdownRenderer";
-import { ChatSession } from "../app/page";
+import { ACCEPTED_TYPES } from "./Sidebar";
+import {
+  IconArrowUp, IconCheck, IconCopy, IconDownload, IconEraser, IconGlobe, IconGrad,
+  IconLink, IconMenu, IconSidebar, IconUpload,
+} from "./Icons";
 
 export type Message = {
   id: string;
@@ -18,538 +22,260 @@ interface ChatViewProps {
   onSendMessage: (text: string) => Promise<void>;
   onSelectCitation: (citation: CitationItem) => void;
   onClearChat: () => void;
-  onNewChat: () => void;
   isStreaming: boolean;
   selectedDocCount: number;
   totalDocCount: number;
+  docsLoaded: boolean;
   enableWebSearch: boolean;
   onToggleWebSearch: (val: boolean) => void;
   onOpenExamModal: () => void;
-  sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void;
-  // Chat session history
-  chatSessions: ChatSession[];
-  activeSessionId: string | null;
-  onSwitchSession: (id: string) => void;
-  onDeleteSession: (id: string) => void;
-  chatHistoryOpen: boolean;
-  onToggleChatHistory: () => void;
+  sidebarCollapsed: boolean;
+  onExpandSidebar: () => void;
+  onOpenMobileSidebar: () => void;
+  onUpload: (file: File) => Promise<void>;
+  onOpenDrive: () => void;
+  onLoadSample: () => void;
+  uploading: boolean;
 }
 
-const BENTO_SUGGESTIONS = [
-  {
-    icon: "U+1F4CA",
-    title: "Executive Synthesis",
-    desc: "Extract core conclusions, metrics, and strategic takeaways across documents.",
-    prompt: "Provide an executive summary of the primary objectives, methodologies, and key conclusions.",
-    tag: "Synthesis",
-  },
-  {
-    icon: "U+2699",
-    title: "Algorithm & Lab Steps",
-    desc: "Step-by-step breakdown of procedures, mathematics, and algorithms.",
-    prompt: "Explain the exact algorithm, step-by-step procedure, and technical methodology described in the document.",
-    tag: "Technical",
-  },
-  {
-    icon: "U+1F50D",
-    title: "Data & Variables Audit",
-    desc: "Analyze dataset features, columns, distributions, and preprocessing.",
-    prompt: "What dataset is used, what are the key features or variables, and how is the data structured?",
-    tag: "Data Science",
-  },
-  {
-    icon: "U+1F4A1",
-    title: "Viva & Exam Q&A",
-    desc: "Generate conceptual interrogation questions with grounded answers.",
-    prompt: "Generate 5 important technical viva/interview questions based on this document along with grounded answers.",
-    tag: "Evaluation",
-  },
+const STARTERS = [
+  { label: "Summarize the key points", prompt: "Give me a concise summary of the key points, with citations." },
+  { label: "Explain the method step by step", prompt: "Explain the method or procedure described, step by step." },
+  { label: "What evidence does it rely on?", prompt: "What data, sources or evidence does the document rely on, and how strong is it?" },
+  { label: "Ask me 5 viva questions", prompt: "Ask me 5 likely viva questions on this material, each with a short model answer." },
 ];
 
-const BENTO_EMOJI = ["📊", "⚙️", "🔍", "💡"];
-
-const QUICK_CHIPS = [
-  { label: "👋 Introduce DocuSphere", prompt: "hi introduce yourself" },
-  { label: "🎓 Exam Q&A (Short)", prompt: "Frame 3 short exam-ready (2-3 marks) questions with key keywords and model answers based on the document." },
-  { label: "🎙️ Viva Voce Prep", prompt: "What are the top 3 professor oral viva questions and tricky follow-ups an examiner will ask from this document?" },
-  { label: "📌 Key Objectives", prompt: "What are the primary aims and objectives of this document?" },
-  { label: "⚙️ Algorithm Procedure", prompt: "Explain the algorithm and methodology step-by-step." },
-  { label: "📊 Expected Results", prompt: "What are the expected results, outputs, and business value?" },
-];
-
-function formatRelativeTime(ts: number): string {
-  const diff = Date.now() - ts;
-  const mins = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-  if (mins < 1) return "Just now";
-  if (mins < 60) return `${mins}m ago`;
-  if (hours < 24) return `${hours}h ago`;
-  return `${days}d ago`;
-}
-
-export default function ChatView({
-  messages,
-  onSendMessage,
-  onSelectCitation,
-  onClearChat,
-  onNewChat,
-  isStreaming,
-  selectedDocCount,
-  totalDocCount,
-  enableWebSearch,
-  onToggleWebSearch,
-  onOpenExamModal,
-  sidebarCollapsed = false,
-  onToggleSidebar,
-  chatSessions,
-  activeSessionId,
-  onSwitchSession,
-  onDeleteSession,
-  chatHistoryOpen,
-  onToggleChatHistory,
-}: ChatViewProps) {
-  const [inputText, setInputText] = useState("");
+export default function ChatView(props: ChatViewProps) {
+  const {
+    messages, onSendMessage, onSelectCitation, onClearChat, isStreaming, selectedDocCount, totalDocCount,
+    docsLoaded, enableWebSearch, onToggleWebSearch, onOpenExamModal, sidebarCollapsed, onExpandSidebar,
+    onOpenMobileSidebar, onUpload, onOpenDrive, onLoadSample, uploading,
+  } = props;
+  const [input, setInput] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [openTraceIds, setOpenTraceIds] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [messages, isStreaming]);
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages]);
 
-  const handleSend = () => {
-    const trimmed = inputText.trim();
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    // empty: let rows={1} decide; measuring before styles load gave a 200px box
+    if (!input) { el.style.height = ""; return; }
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [input]);
+
+  const send = (text = input) => {
+    const trimmed = text.trim();
     if (!trimmed || isStreaming) return;
-    setInputText("");
+    setInput("");
     onSendMessage(trimmed);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  };
-
-  const handleCopy = (id: string, text: string) => {
+  const copy = (id: string, text: string) => {
     navigator.clipboard.writeText(text);
     setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
+    setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const toggleTrace = (id: string) => {
-    setOpenTraceIds(prev => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const handleExportBriefing = () => {
-    if (messages.length === 0) return;
-    const lines = [
-      "# DocuSphere AI Research Briefing",
-      `Generated: ${new Date().toLocaleString()}`,
-      "",
-      "---",
-      "",
-    ];
-    messages.forEach(m => {
+  const exportMarkdown = () => {
+    const lines = [`# DocuSphere notes`, `_${new Date().toLocaleString()}_`, ""];
+    messages.forEach((m) => {
       if (m.role === "user") {
-        lines.push(`## User Query\n${m.content}\n`);
+        lines.push(`## ${m.content}`, "");
       } else {
-        lines.push(`## DocuSphere Answer\n${m.content}\n`);
-        if (m.citations && m.citations.length > 0) {
-          lines.push("### Sources:");
-          m.citations.forEach(c => lines.push(`- [${c.id}] ${c.filename} (${c.location})`));
-          lines.push("");
+        lines.push(m.content, "");
+        if (m.citations?.length) {
+          lines.push("**Sources**", ...m.citations.map((c) => `- [${c.id}] ${c.filename}, ${c.location}`), "");
         }
       }
     });
-    const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/markdown" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `DocuSphere_Briefing_${Date.now()}.md`;
+    a.download = `docusphere-notes-${new Date().toISOString().slice(0, 10)}.md`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const ttlHours = activeSessionId
-    ? (() => {
-        const sess = chatSessions.find(s => s.id === activeSessionId);
-        if (!sess) return null;
-        const remaining = 24 * 60 * 60 * 1000 - (Date.now() - sess.createdAt);
-        if (remaining <= 0) return null;
-        const h = Math.floor(remaining / 3600000);
-        const m = Math.floor((remaining % 3600000) / 60000);
-        return `${h}h ${m}m`;
-      })()
-    : null;
+  const scopeLabel =
+    totalDocCount === 0
+      ? "No sources"
+      : selectedDocCount === 0
+        ? totalDocCount === 1 ? "1 source" : totalDocCount === 2 ? "Both sources" : `All ${totalDocCount} sources`
+        : `${selectedDocCount} of ${totalDocCount} sources`;
+
+  const lastIsEmptyStream = isStreaming && messages[messages.length - 1]?.content === "";
 
   return (
-    <section className="chat-stage">
-      {/* ChatGPT-style History Drawer */}
-      {chatHistoryOpen && (
-        <>
-          <div
-            className="chat-history-backdrop"
-            onClick={onToggleChatHistory}
-          />
-          <div className="chat-history-drawer">
-            {/* Drawer Header */}
-            <div className="chat-history-header">
-              <div className="chat-history-title">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                </svg>
-                Chat History
-                <span className="chat-history-count">{chatSessions.length}</span>
-              </div>
-              <button className="chat-history-close-btn" onClick={onToggleChatHistory}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
-            </div>
-
-            {/* New Chat Button inside drawer */}
-            <button className="chat-history-new-btn" onClick={() => { onNewChat(); }}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-              New Chat
-            </button>
-
-            {/* Session List */}
-            <div className="chat-history-list">
-              {chatSessions.length === 0 ? (
-                <div className="chat-history-empty">
-                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                  </svg>
-                  <p>No chat history yet</p>
-                  <span>Start a new conversation</span>
-                </div>
-              ) : (
-                chatSessions.map(sess => (
-                  <div
-                    key={sess.id}
-                    className={`chat-history-item ${sess.id === activeSessionId ? "active" : ""}`}
-                    onClick={() => onSwitchSession(sess.id)}
-                  >
-                    <div className="chat-history-item-icon">
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                      </svg>
-                    </div>
-                    <div className="chat-history-item-body">
-                      <div className="chat-history-item-title">{sess.title}</div>
-                      <div className="chat-history-item-meta">
-                        <span>{sess.messages.length} messages</span>
-                        <span className="chat-history-dot">·</span>
-                        <span>{formatRelativeTime(sess.lastUpdatedAt)}</span>
-                        {sess.documentIds.length > 0 && (
-                          <>
-                            <span className="chat-history-dot">·</span>
-                            <span>{sess.documentIds.length} doc{sess.documentIds.length > 1 ? "s" : ""}</span>
-                          </>
-                        )}
-                      </div>
-                      <div className="chat-history-item-ttl">
-                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" />
-                        </svg>
-                        Expires in {(() => {
-                          const remaining = 24 * 60 * 60 * 1000 - (Date.now() - sess.createdAt);
-                          if (remaining <= 0) return "soon";
-                          const h = Math.floor(remaining / 3600000);
-                          const m = Math.floor((remaining % 3600000) / 60000);
-                          return `${h}h ${m}m`;
-                        })()}
-                      </div>
-                    </div>
-                    <button
-                      className="chat-history-delete-btn"
-                      onClick={e => { e.stopPropagation(); onDeleteSession(sess.id); }}
-                      title="Delete this chat"
-                    >
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <polyline points="3 6 5 6 21 6" />
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                      </svg>
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {/* TTL notice */}
-            <div className="chat-history-footer">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
-              </svg>
-              Chats & uploaded files auto-deleted after 24h
-            </div>
-          </div>
-        </>
-      )}
-
-      {/* Studio Header */}
-      <header className="chat-stage-header">
-        <div className="chat-stage-title">
-          {/* Chat History Toggle */}
-          <button
-            className="chat-history-toggle-btn"
-            onClick={onToggleChatHistory}
-            title="View chat history"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            </svg>
-            {chatSessions.length > 0 && <span className="chat-history-badge">{chatSessions.length}</span>}
+    <main className="main">
+      <header className="topbar">
+        <div className="topbar-left">
+          <button className="icon-btn only-mobile" onClick={onOpenMobileSidebar} aria-label="Open sources and chats">
+            <IconMenu />
           </button>
-
-          {/* New Chat Button */}
-          <button
-            className="new-chat-btn"
-            onClick={onNewChat}
-            title="Start a new chat session"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-            New Chat
-          </button>
-
-          {onToggleSidebar && (
-            <button
-              className={`sidebar-toggle-btn ${sidebarCollapsed ? "collapsed-indicator" : ""}`}
-              onClick={onToggleSidebar}
-              title={sidebarCollapsed ? "Show Knowledge Vault" : "Hide Knowledge Vault to expand chat full width"}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                <line x1="9" y1="3" x2="9" y2="21" />
-              </svg>
-              <span>{sidebarCollapsed ? `Vault (${totalDocCount})` : "Hide Vault"}</span>
+          {sidebarCollapsed && (
+            <button className="icon-btn only-desktop" onClick={onExpandSidebar} aria-label="Show sidebar" title="Show sidebar">
+              <IconSidebar />
             </button>
           )}
-
-          <div className="retrieval-status-indicator">
-            <span className="pulse-beacon" />
-            <span className="stage-title-text">Retrieval Studio</span>
-          </div>
-          <span className="scope-pill">
-            {selectedDocCount === 0
-              ? `All ${totalDocCount} documents active`
-              : `${selectedDocCount} document${selectedDocCount > 1 ? "s" : ""} isolated`}
-          </span>
-          {ttlHours && (
-            <span className="ttl-pill" title="This chat session expires in this much time">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" />
-              </svg>
-              {ttlHours}
-            </span>
-          )}
+          <span className="scope-label">{scopeLabel}</span>
         </div>
-
-        <div className="chat-header-actions">
-          <button
-            className={`web-toggle-pill ${enableWebSearch ? "active" : ""}`}
-            onClick={() => onToggleWebSearch(!enableWebSearch)}
-            title="Toggle live web search"
-          >
-            <span className={`web-beacon ${enableWebSearch ? "beacon-active" : ""}`} />
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="10" /><line x1="2" y1="12" x2="22" y2="12" />
-              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-            </svg>
-            <span>{enableWebSearch ? "Web Search: ON" : "Web Search: OFF"}</span>
+        <div className="topbar-right">
+          <button className="btn btn-ghost" onClick={onOpenExamModal} disabled={totalDocCount === 0} title={totalDocCount === 0 ? "Add a source first" : undefined}>
+            <IconGrad /> <span className="hide-sm">Practice questions</span>
           </button>
-
-          <button className="exam-trigger-btn" onClick={onOpenExamModal} title="Generate Exam Sheets">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-            </svg>
-            <span>Frame Exam Q&A</span>
-          </button>
-
           {messages.length > 0 && (
             <>
-              <button className="chat-action-btn" onClick={handleExportBriefing} title="Export as Markdown">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-                Export Briefing
+              <button className="icon-btn" onClick={exportMarkdown} aria-label="Export chat as Markdown" title="Export as Markdown">
+                <IconDownload />
               </button>
-              <button className="chat-action-btn" onClick={onClearChat} title="Clear conversation">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                </svg>
-                Clear History
+              <button
+                className="icon-btn"
+                onClick={() => { if (confirm("Clear this conversation?")) onClearChat(); }}
+                aria-label="Clear conversation"
+                title="Clear conversation"
+              >
+                <IconEraser />
               </button>
             </>
           )}
         </div>
       </header>
 
-      {/* Messages Scroll Area */}
-      <div className="messages-scroll" ref={scrollRef}>
-        {messages.length === 0 ? (
-          <div className="chat-welcome">
-            <div className="welcome-hero-badge">
-              <span className="hero-sparkle">✦</span>
-              <span>DocuSphere Intelligence Architecture</span>
-            </div>
-            <h1 className="welcome-title">Query Your Vault with Absolute Grounding.</h1>
-            <p className="welcome-desc">
-              Engineered by <strong style={{ color: "#38bdf8" }}>Nishad Patil</strong> to eliminate AI hallucinations.
-              Every answer is synthesized using dual-engine vector cosine similarity + lexical full-text search merged via Reciprocal Rank Fusion (RRF).
-            </p>
-            <div className="bento-grid">
-              {BENTO_SUGGESTIONS.map((item, idx) => (
-                <div key={idx} className="bento-card" onClick={() => onSendMessage(item.prompt)}>
-                  <div className="bento-card-top">
-                    <span className="bento-icon">{BENTO_EMOJI[idx]}</span>
-                    <span className="bento-tag">{item.tag}</span>
+      <div className="thread" ref={scrollRef}>
+        <div className="thread-inner">
+          {messages.length === 0 ? (
+            <div className="welcome">
+              {docsLoaded && totalDocCount === 0 ? (
+                <>
+                  <h1>Start with a document.</h1>
+                  <p className="lede">
+                    Upload a PDF, Word, PowerPoint or Markdown file. Every answer links back to the page or slide it came from.
+                  </p>
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    accept={ACCEPTED_TYPES}
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) onUpload(f);
+                      e.target.value = "";
+                    }}
+                  />
+                  <div className="welcome-actions">
+                    <button className="btn btn-primary" onClick={() => fileInput.current?.click()} disabled={uploading}>
+                      <IconUpload /> {uploading ? "Uploading…" : "Upload a file"}
+                    </button>
+                    <button className="btn btn-ghost" onClick={onOpenDrive}><IconLink /> Google Drive link</button>
+                    <button className="link-btn" onClick={onLoadSample} disabled={uploading}>or try a sample file</button>
                   </div>
-                  <h3 className="bento-title">{item.title}</h3>
-                  <p className="bento-desc">{item.desc}</p>
-                  <div className="bento-action-arrow">Ask Query &rarr;</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : (
-          messages.map(m => (
-            <div key={m.id} className={`message-row ${m.role}`}>
-              {m.role === "assistant" && (
-                <div className="message-avatar avatar-ai">
-                  <span className="avatar-sparkle">✦</span>
-                </div>
+                  <p className="fine">Files up to 20 MB. You can also ask a general question below.</p>
+                </>
+              ) : (
+                <>
+                  <h1>What do you want to know?</h1>
+                  <p className="lede">Ask about your sources. Answers cite the exact passage, so you can check them.</p>
+                  <ul className="starters">
+                    {STARTERS.map((s) => (
+                      <li key={s.label}>
+                        <button onClick={() => send(s.prompt)} disabled={isStreaming}>{s.label}</button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
               )}
+            </div>
+          ) : (
+            messages.map((m) =>
+              m.role === "user" ? (
+                <div key={m.id} className="msg msg-user">
+                  <p>{m.content}</p>
+                </div>
+              ) : (
+                <article key={m.id} className="msg msg-ai" aria-busy={m.isStreaming}>
+                  {m.content ? (
+                    <MarkdownRenderer content={m.content} citations={m.citations} onSelectCitation={onSelectCitation} />
+                  ) : (
+                    m.isStreaming && <p className="thinking">Reading your sources<span className="dots" /></p>
+                  )}
 
-              <div className="message-bubble">
-                {m.role === "assistant" && (
-                  <div className="message-bubble-header">
-                    <div className="assistant-badge-group">
-                      <span className="assistant-label">✦ Grounded Intelligence</span>
-                      {m.citations && m.citations.length > 0 && !m.isStreaming && (
-                        <span className="assistant-header-badge">{m.citations.length} Sources Grounded</span>
-                      )}
-                      <span className="engine-micro-tag">OpenRouter Engine</span>
+                  {!m.isStreaming && m.citations && m.citations.length > 0 && (
+                    <div className="sources">
+                      <h3>Sources</h3>
+                      <ol>
+                        {m.citations.map((c) => (
+                          <li key={c.id}>
+                            <button onClick={() => onSelectCitation(c)}>
+                              <span className="cite-num">{c.id}</span>
+                              <span className="src-name">{c.filename}</span>
+                              <span className="src-loc">{c.location}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ol>
                     </div>
-                    <div className="message-actions-right">
-                      {m.citations && m.citations.length > 0 && !m.isStreaming && (
-                        <button className="trace-toggle-btn" onClick={() => toggleTrace(m.id)} title="View retrieval trace">
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                          </svg>
-                          {openTraceIds[m.id] ? "Hide Trace" : "View Trace"}
-                        </button>
-                      )}
-                      <button className="copy-bubble-btn" onClick={() => handleCopy(m.id, m.content)} title="Copy answer">
-                        {copiedId === m.id ? (
-                          <><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12" /></svg>Copied</>
-                        ) : (
-                          <><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>Copy</>
-                        )}
+                  )}
+
+                  {!m.isStreaming && m.content && (
+                    <div className="msg-actions">
+                      <button className="btn btn-tiny" onClick={() => copy(m.id, m.content)}>
+                        {copiedId === m.id ? <><IconCheck size={13} /> Copied</> : <><IconCopy size={13} /> Copy</>}
                       </button>
                     </div>
-                  </div>
-                )}
-
-                {m.role === "assistant" && openTraceIds[m.id] && m.citations && (
-                  <div className="retrieval-trace-panel">
-                    <div className="trace-row"><span className="trace-key">Retrieval Pipeline:</span><span className="trace-val">PostgreSQL HNSW Vector + Full-Text Search</span></div>
-                    <div className="trace-row"><span className="trace-key">Fusion Algorithm:</span><span className="trace-val">Reciprocal Rank Fusion (RRF k=60)</span></div>
-                    <div className="trace-row"><span className="trace-key">Synthesis Engine:</span><span className="trace-val">OpenRouter High-Speed Cascade</span></div>
-                    <div className="trace-row"><span className="trace-key">Citation Precision:</span><span className="trace-val" style={{ color: "var(--accent-emerald)" }}>100% Grounded</span></div>
-                  </div>
-                )}
-
-                {m.role === "assistant" ? (
-                  <div className="assistant-content-wrapper">
-                    <MarkdownRenderer content={m.content} citations={m.citations} onSelectCitation={onSelectCitation} />
-                    {m.isStreaming && <span className="streaming-cursor" />}
-                  </div>
-                ) : (
-                  <div className="user-message-container">
-                    <p className="user-message-text">{m.content}</p>
-                  </div>
-                )}
-
-                {m.citations && m.citations.length > 0 && !m.isStreaming && (
-                  <div className="evidence-section">
-                    <div className="evidence-header">
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" />
-                      </svg>
-                      Verified Sources &amp; Citations ({m.citations.length})
-                      <span className="evidence-hint">· Click card to inspect exact page</span>
-                    </div>
-                    <div className="evidence-cards-row">
-                      {m.citations.map(c => (
-                        <div key={c.id} className="evidence-mini-card" onClick={() => onSelectCitation(c)}>
-                          <div className="evidence-card-top">
-                            <span className="card-cite-num">[{c.id}] {c.location}</span>
-                            <span className="evidence-score-badge">{c.score}% Match</span>
-                          </div>
-                          <div className="card-filename">{c.filename}</div>
-                          <p className="evidence-preview-text">{c.preview}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {m.role === "user" && (
-                <div className="message-avatar avatar-user"><span>You</span></div>
-              )}
-            </div>
-          ))
-        )}
+                  )}
+                </article>
+              )
+            )
+          )}
+          {lastIsEmptyStream && <span className="sr-only" role="status">Generating answer</span>}
+        </div>
       </div>
 
-      {/* Input Area */}
-      <div className="chat-input-container">
-        <div className="quick-chips-bar">
-          {QUICK_CHIPS.map((chip, idx) => (
-            <button key={idx} className="quick-chip-btn" onClick={() => onSendMessage(chip.prompt)} disabled={isStreaming}>
-              {chip.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="chat-input-box">
+      <div className="composer-wrap">
+        <form
+          className="composer"
+          onSubmit={(e) => { e.preventDefault(); send(); }}
+        >
+          <label htmlFor="ask" className="sr-only">Ask a question</label>
           <textarea
+            id="ask"
             ref={textareaRef}
-            rows={2}
-            className="chat-textarea"
-            placeholder={totalDocCount === 0
-              ? "Upload a document or ask 'hi' to introduce DocuSphere..."
-              : "Ask a grounded research question across your documents... (Press Enter to send)"}
-            value={inputText}
-            onChange={e => setInputText(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={isStreaming}
+            rows={1}
+            value={input}
+            placeholder={totalDocCount === 0 ? "Ask anything, or add a source first" : "Ask about your sources…"}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send();
+              }
+            }}
           />
-          <div className="chat-input-footer">
-            <span className="input-hint">Shift + Enter for new line · pgvector HNSW + RRF · Zero Hallucination Guarantee</span>
-            <button className="send-btn" onClick={handleSend} disabled={!inputText.trim() || isStreaming}>
-              {isStreaming ? (
-                <><div className="btn-spinner" />Streaming...</>
-              ) : (
-                <>Ask DocuSphere<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" /></svg></>
-              )}
+          <div className="composer-bar">
+            <button
+              type="button"
+              className={`chip ${enableWebSearch ? "is-on" : ""}`}
+              aria-pressed={enableWebSearch}
+              onClick={() => onToggleWebSearch(!enableWebSearch)}
+              title="Also check the live web and cite it as W1, W2…"
+            >
+              <IconGlobe size={14} /> Web
+            </button>
+            <span className="composer-hint hide-sm">Enter to send · Shift+Enter for a new line</span>
+            <button type="submit" className="send" disabled={!input.trim() || isStreaming} aria-label="Send">
+              {isStreaming ? <span className="spinner light" /> : <IconArrowUp size={18} />}
             </button>
           </div>
-        </div>
+        </form>
       </div>
-    </section>
+    </main>
   );
 }

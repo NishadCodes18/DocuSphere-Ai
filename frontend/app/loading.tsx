@@ -1,5 +1,3 @@
-import LoadingScreen from "../components/LoadingScreen";
-
 export default function Loading() {
-  return <LoadingScreen statusText="Initializing DocuSphere Studio on Vercel…" />;
+  return <div className="boot" role="status" aria-label="Loading" />;
 }
